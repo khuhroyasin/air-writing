@@ -1,0 +1,268 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Air Writing – Draw in the air with your hand</title>
+<meta name="description" content="Real-time hand-gesture drawing in your browser using MediaPipe. No install, just a webcam.">
+<style>
+:root{--bg:#0f1115;--card:#181b22;--text:#e8eaf0;--muted:#9aa3b2;--accent:#ffd54a;--line:#2a2f3a}
+*{box-sizing:border-box}
+body{margin:0;font-family:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;background:var(--bg);color:var(--text);line-height:1.55}
+.wrap{max-width:960px;margin:0 auto;padding:40px 20px}
+h1{font-size:clamp(2.1rem,6vw,3.4rem);margin:0 0 10px;letter-spacing:-.02em}
+h1 span{color:var(--accent)}
+p.lead{font-size:1.15rem;color:var(--muted);max-width:640px;margin:0 0 24px}
+button,.btn{font:inherit;cursor:pointer;border:0;border-radius:10px;padding:12px 22px;font-weight:600}
+.primary{background:var(--accent);color:#1a1a1a;font-size:1.05rem}
+.primary:disabled{opacity:.6;cursor:wait}
+.ghost{background:var(--card);color:var(--text);border:1px solid var(--line);text-decoration:none;display:inline-block}
+#msg{margin:14px 0 0;color:var(--muted);min-height:1.5em}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:14px;margin:36px 0}
+.card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:18px}
+.card .ic{font-size:1.8rem}
+.card h3{margin:6px 0 4px;font-size:1.05rem}
+.card p{margin:0;color:var(--muted);font-size:.95rem}
+.note{color:var(--muted);font-size:.95rem}
+.note li{margin-bottom:6px}
+footer{margin-top:40px;padding-top:20px;border-top:1px solid var(--line);color:var(--muted);font-size:.9rem;display:flex;gap:12px;flex-wrap:wrap;align-items:center;justify-content:space-between}
+#app{padding:12px}
+#app[hidden]{display:none}
+#view{width:100%;max-height:calc(100vh - 90px);object-fit:contain;background:#000;border-radius:12px;display:block;margin:0 auto}
+.bar{display:flex;gap:10px;justify-content:center;margin-top:10px;flex-wrap:wrap}
+.bar button{background:var(--card);color:var(--text);border:1px solid var(--line);padding:9px 16px}
+</style>
+</head>
+<body>
+<main class="wrap" id="landing">
+  <h1>Air <span>Writing</span></h1>
+  <p class="lead">Draw in the air with your hand. Real-time gesture tracking in your browser, with nothing to install and nothing but a webcam.</p>
+  <button class="primary" id="start">Try it now</button>
+  <a class="btn ghost" href="https://github.com/khuhroyasin/air-writing" target="_blank" rel="noopener">View on GitHub</a>
+  <p id="msg"></p>
+
+  <div class="grid">
+    <div class="card"><div class="ic">☝️</div><h3>Index finger</h3><p>Draw. Move your fingertip and the line follows.</p></div>
+    <div class="card"><div class="ic">✌️</div><h3>Index + middle</h3><p>Select mode. Hover over a colour, the eraser, the size slider or the 2nd hand button.</p></div>
+    <div class="card"><div class="ic">🖐️</div><h3>Four fingers (1 sec)</h3><p>Clear the whole canvas.</p></div>
+    <div class="card"><div class="ic">🙌</div><h3>2nd hand</h3><p>Off by default. Turn it on to draw with both hands, each with its own colour and size.</p></div>
+  </div>
+
+  <ul class="note">
+    <li><b>Privacy:</b> your camera video is processed only inside your browser. Nothing is uploaded or stored.</li>
+    <li><b>Best experience:</b> desktop Chrome or Edge, with a webcam and good lighting.</li>
+    <li><b>Built with:</b> JavaScript, HTML Canvas and Google MediaPipe Hand Landmarker.</li>
+  </ul>
+
+  <footer>
+    <span>Built by Muhammad Yaseen Ali</span>
+    <span><a style="color:var(--accent)" href="https://github.com/khuhroyasin/air-writing" target="_blank" rel="noopener">Source code</a></span>
+  </footer>
+</main>
+
+<section id="app" hidden>
+  <canvas id="view"></canvas>
+  <div class="bar">
+    <button id="save">Save PNG</button>
+    <button id="clear">Clear</button>
+    <button id="stop">Stop camera</button>
+  </div>
+</section>
+<video id="cam" playsinline muted style="position:absolute;width:1px;height:1px;opacity:0"></video>
+
+<script type="module">
+import {HandLandmarker, FilesetResolver} from "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14";
+
+const WASM = "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/wasm";
+const MODEL = "https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task";
+const $ = id => document.getElementById(id);
+const SMOOTH = .35, CLEAR_HOLD = 1, DWELL = .7, EXPIRE = .6;
+const BR = [2, 40], ER = [10, 100];
+const ITEMS = [["Red","#ff3b3b"],["Green","#2ee66b"],["Blue","#3b7bff"],["Yellow","#ffd93b"],["Cyan","#3be6ff"],["Magenta","#ff3be6"],["White","#ffffff"],["Eraser",null]];
+const HC = ["#3b9bff", "#ffa33b"];
+const TIPS = [8,12,16,20], PIPS = [6,10,14,18];
+const mk = sel => ({prev:null, sm:null, sel, clr:null, mode:"IDLE", brush:6, eraser:40});
+
+const video = $("cam"), view = $("view"), vctx = view.getContext("2d");
+const ink = document.createElement("canvas"), ictx = ink.getContext("2d");
+let landmarker, stream, running = false, lastT = -1, L;
+let states = [mk(3), mk(4)], trk = [{pos:null,t:0},{pos:null,t:0}];
+let two = false, hoverStart = null, latched = false;
+
+const dist = (a,b) => Math.hypot(a[0]-b[0], a[1]-b[1]);
+const rng = e => e ? ER : BR;
+const up = lm => TIPS.map((t,i) => lm[t].y < lm[PIPS[i]].y);
+
+function layout(w){
+  const box = Math.max(44, Math.round(w*.047)), pe = 10 + 8*(box+10), sx1 = pe + 40;
+  const rb = 10 + box;
+  return {box, sx1, sx2: Math.min(w-40, sx1+380), cy: 10+box/2, rb, tx1:10, ty1:rb+12, tx2:240, ty2:rb+50};
+}
+const rect = i => [10 + i*(L.box+10), 10, L.box, L.box];
+const sizeFromX = (x,r) => Math.round(r[0] + Math.min(1,Math.max(0,(x-L.sx1)/(L.sx2-L.sx1)))*(r[1]-r[0]));
+const xFromSize = (s,r) => L.sx1 + (s-r[0])/(r[1]-r[0])*(L.sx2-L.sx1);
+
+// match hands to slots by position (Left/Right labels flip, so they are not used)
+function assign(dets, now){
+  const out = {}; if(!dets.length) return out;
+  const k = [0,1].map(i => trk[i].pos && now - trk[i].t < EXPIRE);
+  if(!two){
+    let b = 0;
+    if(k[0]) dets.forEach((d,i) => { if(dist(d.pos,trk[0].pos) < dist(dets[b].pos,trk[0].pos)) b = i; });
+    out[0] = b; return out;
+  }
+  if(dets.length === 1){
+    const p = dets[0].pos; let s = 0;
+    if(k[0] && k[1]) s = dist(p,trk[0].pos) <= dist(p,trk[1].pos) ? 0 : 1; else if(k[1]) s = 1;
+    out[s] = 0; return out;
+  }
+  const a = dets[0].pos, b = dets[1].pos; let j;
+  if(k[0] && k[1]) j = dist(a,trk[0].pos)+dist(b,trk[1].pos) <= dist(a,trk[1].pos)+dist(b,trk[0].pos) ? 0 : 1;
+  else if(k[0]) j = dist(a,trk[0].pos) <= dist(b,trk[0].pos) ? 0 : 1;
+  else if(k[1]) j = dist(a,trk[1].pos) <= dist(b,trk[1].pos) ? 1 : 0;
+  else j = a[0] <= b[0] ? 0 : 1;
+  out[0] = j; out[1] = 1 - j; return out;
+}
+
+function stroke(a, b, size, col, erase){
+  ictx.save();
+  ictx.globalCompositeOperation = erase ? "destination-out" : "source-over";
+  ictx.strokeStyle = col || "#000"; ictx.lineWidth = size; ictx.lineCap = "round";
+  ictx.beginPath(); ictx.moveTo(a[0],a[1]); ictx.lineTo(b[0]+.1,b[1]); ictx.stroke();
+  ictx.restore();
+}
+
+function drawUI(active, progress){
+  const c = vctx; c.lineWidth = 1;
+  ITEMS.forEach(([n,col],i) => {
+    const [x,y,w,h] = rect(i);
+    c.fillStyle = col || "#5a5a5a"; c.fillRect(x,y,w,h);
+    c.strokeStyle = "#fff"; c.strokeRect(x,y,w,h);
+    if(!col){ c.fillStyle = "#fff"; c.font = "bold 12px sans-serif"; c.fillText("ERASE", x+5, y+h/2+4); }
+  });
+  active.forEach(s => {
+    const [x,y,w,h] = rect(states[s].sel), o = s ? 8 : 4;
+    c.strokeStyle = HC[s]; c.lineWidth = 2; c.strokeRect(x-o,y-o,w+2*o,h+2*o);
+  });
+  c.strokeStyle = "#ccc"; c.lineWidth = 4; c.beginPath(); c.moveTo(L.sx1,L.cy); c.lineTo(L.sx2,L.cy); c.stroke();
+  c.fillStyle = "#fff"; c.font = "12px sans-serif";
+  c.fillText("THIN", L.sx1-5, L.cy+36); c.fillText("THICK", L.sx2-38, L.cy+36);
+  active.forEach(s => {
+    const st = states[s], e = !ITEMS[st.sel][1];
+    const kx = xFromSize(e ? st.eraser : st.brush, rng(e)), ky = L.cy + (s ? 14 : -14);
+    c.fillStyle = HC[s]; c.beginPath(); c.arc(kx,ky,9,0,7); c.fill();
+    c.strokeStyle = "#fff"; c.lineWidth = 1; c.stroke();
+    c.fillStyle = "#000"; c.fillText(s+1, kx-3, ky+4);
+  });
+  const {tx1,ty1,tx2,ty2} = L;
+  c.fillStyle = two ? "#1d9a3a" : "#464646"; c.fillRect(tx1,ty1,tx2-tx1,ty2-ty1);
+  if(progress > 0){ c.fillStyle = "#ffc13b"; c.fillRect(tx1,ty1,(tx2-tx1)*progress,ty2-ty1); }
+  c.strokeStyle = "#fff"; c.strokeRect(tx1,ty1,tx2-tx1,ty2-ty1);
+  c.fillStyle = "#fff"; c.font = "bold 16px sans-serif";
+  c.fillText(two ? "2ND HAND: ON" : "2ND HAND: OFF", tx1+12, ty2-13);
+}
+
+function frame(){
+  const w = view.width, h = view.height, now = performance.now()/1000;
+  vctx.save(); vctx.translate(w,0); vctx.scale(-1,1); vctx.drawImage(video,0,0,w,h); vctx.restore();
+  const res = landmarker.detectForVideo(video, performance.now());
+  const dets = (res.landmarks || []).map(lm => ({lm, pos:[(1-lm[0].x)*w, lm[0].y*h]}));
+  const out = assign(dets, now), active = Object.keys(out).map(Number), used = new Set(Object.values(out));
+  let clearAll = false, overToggle = false;
+
+  active.forEach(s => {
+    const d = dets[out[s]], st = states[s], lm = d.lm, f = up(lm);
+    trk[s].pos = d.pos; trk[s].t = now;
+    const x = (1-lm[8].x)*w, y = lm[8].y*h;
+    st.sm = st.sm ? [SMOOTH*x+(1-SMOOTH)*st.sm[0], SMOOTH*y+(1-SMOOTH)*st.sm[1]] : [x,y];
+    const cur = [st.sm[0], st.sm[1]];
+    let [name,col] = ITEMS[st.sel], e = !col, size = e ? st.eraser : st.brush;
+    const [i,m,r,p] = f;
+
+    if(i && !m && !r && !p){
+      st.clr = null;
+      if(cur[1] < L.ty2 + 15){ st.mode = "IDLE"; st.prev = null; }
+      else { st.mode = e ? "ERASE" : "DRAW"; stroke(st.prev || cur, cur, size, col, e); st.prev = cur; }
+    } else if(i && m && !r && !p){
+      st.mode = "SELECT"; st.prev = null; st.clr = null;
+      const idx = ITEMS.findIndex((_,k) => { const [bx,by,bw,bh] = rect(k); return cur[0]>=bx && cur[0]<=bx+bw && cur[1]>=by && cur[1]<=by+bh; });
+      if(idx >= 0) st.sel = idx;
+      else if(cur[0] >= L.sx1-15 && cur[0] <= L.sx2+15 && cur[1] >= 5 && cur[1] <= L.rb+5){
+        const v = sizeFromX(cur[0], rng(e)); if(e) st.eraser = v; else st.brush = v;
+      } else if(cur[0] >= L.tx1-8 && cur[0] <= L.tx2+8 && cur[1] >= L.ty1-8 && cur[1] <= L.ty2+8) overToggle = true;
+    } else if(f.every(Boolean)){
+      st.mode = "CLEARING"; st.prev = null; st.clr = st.clr || now;
+      if(now - st.clr > CLEAR_HOLD){ clearAll = true; st.clr = null; }
+    } else { st.mode = "IDLE"; st.prev = null; st.clr = null; }
+
+    [name,col] = ITEMS[st.sel]; e = !col; size = e ? st.eraser : st.brush;
+    vctx.lineWidth = 2;
+    if(st.mode === "SELECT"){ vctx.fillStyle = HC[s]; vctx.beginPath(); vctx.arc(cur[0],cur[1],9,0,7); vctx.fill(); }
+    else { vctx.strokeStyle = e ? "#fff" : col; vctx.beginPath(); vctx.arc(cur[0],cur[1],Math.max(3,size/2),0,7); vctx.stroke(); }
+    vctx.strokeStyle = "rgba(255,255,255,.55)"; vctx.lineWidth = 1.5;
+    HandLandmarker.HAND_CONNECTIONS.forEach(({start,end}) => {
+      vctx.beginPath(); vctx.moveTo((1-lm[start].x)*w, lm[start].y*h); vctx.lineTo((1-lm[end].x)*w, lm[end].y*h); vctx.stroke();
+    });
+  });
+
+  dets.forEach((d,i) => { if(!used.has(i)){ vctx.fillStyle = "#aaa"; vctx.font = "15px sans-serif"; vctx.fillText("ignored", d.pos[0]-25, d.pos[1]+30); } });
+  [0,1].forEach(s => { if(!(s in out)){ const st = states[s]; st.prev = null; st.sm = null; st.clr = null; st.mode = "IDLE"; } });
+
+  let progress = 0;
+  if(overToggle){
+    hoverStart = hoverStart ?? now; progress = Math.min(1, (now-hoverStart)/DWELL);
+    if(progress >= 1 && !latched){ two = !two; latched = true; Object.assign(states[1], {prev:null, sm:null, clr:null, mode:"IDLE"}); trk[1].pos = null; }
+    else if(latched) progress = 1;
+  } else { hoverStart = null; latched = false; }
+
+  if(clearAll) ictx.clearRect(0,0,w,h);
+  vctx.drawImage(ink, 0, 0);
+  drawUI(active, progress);
+
+  vctx.font = "bold 16px sans-serif"; let ty = L.ty2 + 30;
+  active.forEach(s => {
+    const st = states[s], n = ITEMS[st.sel][0];
+    vctx.fillStyle = HC[s]; vctx.fillText(`Hand ${s+1}: ${st.mode} | ${n} | size ${n === "Eraser" ? st.eraser : st.brush}`, 10, ty); ty += 24;
+  });
+}
+
+function loop(){
+  if(!running) return;
+  if(video.readyState >= 2 && video.currentTime !== lastT){ lastT = video.currentTime; frame(); }
+  requestAnimationFrame(loop);
+}
+
+const msg = t => $("msg").textContent = t;
+$("start").onclick = async () => {
+  $("start").disabled = true; msg("Starting camera…");
+  try{
+    stream = await navigator.mediaDevices.getUserMedia({video:{width:{ideal:1280},height:{ideal:720},facingMode:"user"}, audio:false});
+  }catch(err){ msg("Camera access was blocked. Please allow it in your browser and try again."); $("start").disabled = false; return; }
+  video.srcObject = stream; await video.play();
+  try{
+    if(!landmarker){
+      msg("Loading hand tracking model…");
+      const fs = await FilesetResolver.forVisionTasks(WASM);
+      const opts = d => ({baseOptions:{modelAssetPath:MODEL, delegate:d}, runningMode:"VIDEO", numHands:2, minHandDetectionConfidence:.7, minHandPresenceConfidence:.7, minTrackingConfidence:.7});
+      try{ landmarker = await HandLandmarker.createFromOptions(fs, opts("GPU")); }
+      catch(e){ landmarker = await HandLandmarker.createFromOptions(fs, opts("CPU")); }
+    }
+  }catch(err){ msg("Could not load the hand tracking model. Check your internet connection and try again."); $("start").disabled = false; return; }
+  view.width = ink.width = video.videoWidth || 1280; view.height = ink.height = video.videoHeight || 720;
+  L = layout(view.width);
+  $("landing").hidden = true; $("app").hidden = false; $("start").disabled = false; msg("");
+  running = true; loop();
+};
+$("clear").onclick = () => ictx.clearRect(0,0,ink.width,ink.height);
+$("save").onclick = () => {
+  const t = document.createElement("canvas"); t.width = ink.width; t.height = ink.height;
+  const c = t.getContext("2d"); c.fillStyle = "#000"; c.fillRect(0,0,t.width,t.height); c.drawImage(ink,0,0);
+  const a = document.createElement("a"); a.download = "air_writing.png"; a.href = t.toDataURL("image/png"); a.click();
+};
+$("stop").onclick = () => {
+  running = false; stream && stream.getTracks().forEach(t => t.stop());
+  $("app").hidden = true; $("landing").hidden = false;
+};
+</script>
+</body>
+</html>
